@@ -424,12 +424,42 @@ static int ensure_framebuffer(int width, int height)
 static AdventureDialogDraw g_dialog_draw;
 static void *g_dialog_state;
 
+/* The game calls the pump about a thousand times a second. Redrawing the
+ * whole screen each time costs most of a CPU core, so the screen is checked
+ * at most this often and redrawn only when its pixels or colors changed. */
+#define FRAME_CHECK_INTERVAL_NS (SDL_NS_PER_SECOND / 120)
+/* A longer pause between checks means another loop (a stat screen, a video,
+ * the deck builder or a duel) drew to the window, so redraw regardless. */
+#define FRAME_FOREIGN_DRAW_GAP_NS (SDL_NS_PER_SECOND / 20)
+
+static ShandalarDcSnapshot g_frame_snapshot;
+static Uint64 g_last_frame_check_ns;
+static int g_frame_redraw_needed = 1;
+
 static void present_frame(void)
 {
+  Uint64 now = SDL_GetTicksNS();
+  Uint64 since_check = now - g_last_frame_check_ns;
+  int changed;
+
+  if (!g_frame_redraw_needed && since_check < FRAME_CHECK_INTERVAL_NS)
+    return;
+  g_last_frame_check_ns = now;
+  changed = shandalar_dc_snapshot_changed(global_main_hdc, &g_frame_snapshot);
+  /* An open ImGui dialog draws over the screen and reacts to the mouse on
+   * its own, so keep redrawing while it is up. */
+  if (!changed && !g_frame_redraw_needed && !g_dialog_draw &&
+      since_check < FRAME_FOREIGN_DRAW_GAP_NS)
+    return;
+  g_frame_redraw_needed = 0;
+
   if (!ensure_framebuffer(global_screen_width, global_screen_height) ||
       !shandalar_dc_copy_rgba(global_main_hdc, g_rgba,
                               global_screen_width * (int)sizeof(uint32_t)))
+  {
+    g_frame_redraw_needed = 1;
     return;
+  }
 
   SDL_UpdateTexture(g_texture, NULL, g_rgba,
                     global_screen_width * (int)sizeof(uint32_t));
@@ -442,7 +472,10 @@ static void present_frame(void)
     int keep_open = g_dialog_draw(g_dialog_state);
     shandalar_win32_imgui_render(g_renderer);
     if (!keep_open)
+    {
       g_dialog_draw = NULL;
+      g_frame_redraw_needed = 1;
+    }
   }
   SDL_RenderPresent(g_renderer);
 }
@@ -576,6 +609,10 @@ void shandalar_host_pump(void)
   while (SDL_PollEvent(&event))
   {
     handle_window_close(&event);
+    /* Resizes, exposes and display changes need a fresh frame even though
+     * the game's screen did not change. */
+    if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
+      g_frame_redraw_needed = 1;
     // A dialog can close before the matching release or key repeat arrives.
     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
     {
@@ -775,6 +812,7 @@ void adventure_run_dialog(AdventureDialogDraw draw, void *state)
     shandalar_host_pump();
   g_dialog_draw = NULL;
   g_dialog_state = NULL;
+  g_frame_redraw_needed = 1;
   shandalar_win32_imgui_shutdown();
   SDL_StartTextInput(g_window);
   g_mouse_button_down_mask = g_mouse_button_released_mask = g_mouse_button_mask_snapshot = 0;
@@ -825,6 +863,7 @@ int main(int argc, char **argv)
   shandalar_win32_reset();
   shandalar_win32_mm_timers_reset();
   global_main_hdc = NULL;
+  shandalar_dc_snapshot_free(&g_frame_snapshot);
   SDL_free(g_rgba);
   SDL_DestroyTexture(g_texture);
   statwin_set_renderer(NULL);

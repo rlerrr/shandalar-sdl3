@@ -452,6 +452,16 @@ void shandalar_destroy_screen_dc(HDC dc);
 void shandalar_dc_set_device_origin(HDC dc, int x, int y);
 const void *shandalar_dc_pixels(HDC dc, int *pitch);
 BOOL shandalar_dc_copy_rgba(HDC dc, uint32_t *pixels, int pitch_bytes);
+/* A copy of a DC's pixels and colors, used to skip redrawing an unchanged
+ * screen. Start it zeroed. */
+typedef struct ShandalarDcSnapshot {
+  unsigned char *data;
+  size_t size;
+} ShandalarDcSnapshot;
+/* Returns TRUE when the DC differs from the snapshot (or cannot be compared),
+ * and stores its current contents in the snapshot. */
+BOOL shandalar_dc_snapshot_changed(HDC dc, ShandalarDcSnapshot *snapshot);
+void shandalar_dc_snapshot_free(ShandalarDcSnapshot *snapshot);
 COLORREF shandalar_dc_resolve_color(HDC dc, COLORREF color);
 BOOL shandalar_dc_blit_argb8888(HDC dc, const uint32_t *pixels,
                                 int pitch_bytes, int width, int height);
