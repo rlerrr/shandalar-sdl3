@@ -814,6 +814,58 @@ static int can_copy_indexed_pixels_directly(HDC dst, HDC src)
           memcmp(dst_colors, src_colors, 256 * sizeof(*dst_colors)) == 0);
 }
 
+/*
+ * BitBlt from an 8-bit page onto a 32-bit window bitmap (how every frame of
+ * the world map reaches the screen).  Same result as the per-pixel
+ * read_pixel_color/write_pixel_color path, but the 256 source colors are
+ * looked up once per call instead of once per pixel.  The rectangle must
+ * already be clipped to both bitmaps.
+ */
+static BOOL blt_indexed_to_bgra32(HDC dst, int dx, int dy, int width, int height,
+                                  HDC src, int sx, int sy, DWORD rop)
+{
+  const PALETTEENTRY *entries = effective_bitmap_colors(src);
+  uint32_t bgra[256];
+  int x0 = dx, x1 = dx + width, y0 = dy, y1 = dy + height;
+  int x, y, i;
+
+  for (i = 0; i < 256; ++i) {
+    unsigned int r = entries ? entries[i].peRed : (unsigned int)i;
+    unsigned int g = entries ? entries[i].peGreen : (unsigned int)i;
+    unsigned int b = entries ? entries[i].peBlue : (unsigned int)i;
+    bgra[i] = 0xff000000u | (r << 16) | (g << 8) | b;
+  }
+  if (dst->has_clip) {
+    if (x0 < dst->clip.left) x0 = dst->clip.left;
+    if (x1 > dst->clip.right) x1 = dst->clip.right;
+    if (y0 < dst->clip.top) y0 = dst->clip.top;
+    if (y1 > dst->clip.bottom) y1 = dst->clip.bottom;
+  }
+  if (x0 >= x1 || y0 >= y1)
+    return TRUE;
+
+  for (y = y0; y < y1; ++y) {
+    unsigned char *target = pixel_at(dst->bitmap, x0, y);
+    const unsigned char *source = pixel_at(src->bitmap, sx + (x0 - dx), sy + (y - dy));
+    int count = x1 - x0;
+    if (!target || !source)
+      continue;
+    if (rop == SRCAND || rop == SRCPAINT) {
+      for (x = 0; x < count; ++x) {
+        uint32_t old, color = bgra[source[x]];
+        memcpy(&old, target + x * 4, 4);
+        color = rop == SRCAND ? (old & color) : (old | color);
+        color |= 0xff000000u;
+        memcpy(target + x * 4, &color, 4);
+      }
+    } else {
+      for (x = 0; x < count; ++x)
+        memcpy(target + x * 4, &bgra[source[x]], 4);
+    }
+  }
+  return TRUE;
+}
+
 static BOOL stretch_blt_bgr24_to_indexed(HDC dst, int dx, int dy,
                                          int dw, int dh, HDC src,
                                          int sx, int sy, int sw, int sh,
@@ -897,6 +949,8 @@ BOOL BitBlt(HDC dst, int dx, int dy, int width, int height, HDC src, int sx, int
     }
     return TRUE;
   }
+  if (dst->bitmap->bits_per_pixel == 32 && src->bitmap->bits_per_pixel == 8)
+    return blt_indexed_to_bgra32(dst, dx, dy, width, height, src, sx, sy, rop);
   temp = (COLORREF *)malloc((size_t)width * (size_t)height * sizeof(*temp));
   if (!temp)
     return FALSE;
@@ -2503,13 +2557,23 @@ BOOL shandalar_dc_copy_rgba(HDC dc, uint32_t *pixels, int pitch_bytes)
   if (is_true_color_bitmap(bitmap)) {
     unsigned char *base = bitmap->pixels;
     int src_pitch = bitmap->pitch, top_down = bitmap->top_down;
+    int bytes_per_pixel = bitmap->bits_per_pixel / 8;
     for (y = 0; y < height; ++y) {
       int row = top_down ? y : height - 1 - y;
-      unsigned char *src = base + row * src_pitch;
+      const unsigned char *src = base + row * src_pitch;
       uint32_t *dst = (uint32_t *)((unsigned char *)pixels + y * pitch_bytes);
-      for (x = 0; x < width; ++x) {
-        unsigned char *p = src + x * (bitmap->bits_per_pixel / 8);
-        dst[x] = 0xff000000u | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+      if (bytes_per_pixel == 4) {
+        /* BGRA in memory is 0xAARRGGBB as a little-endian word already. */
+        for (x = 0; x < width; ++x) {
+          uint32_t p;
+          memcpy(&p, src + x * 4, 4);
+          dst[x] = p | 0xff000000u;
+        }
+      } else {
+        for (x = 0; x < width; ++x) {
+          const unsigned char *p = src + x * bytes_per_pixel;
+          dst[x] = 0xff000000u | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+        }
       }
     }
   } else if ((entries = effective_bitmap_colors(dc)) != NULL) {
@@ -2541,6 +2605,64 @@ BOOL shandalar_dc_copy_rgba(HDC dc, uint32_t *pixels, int pitch_bytes)
     }
   }
   return TRUE;
+}
+
+BOOL shandalar_dc_snapshot_changed(HDC dc, ShandalarDcSnapshot *snapshot)
+{
+  HBITMAP bitmap;
+  const PALETTEENTRY *entries = NULL;
+  int header[5];
+  size_t pixel_bytes, palette_bytes, size;
+  unsigned char *data;
+  BOOL changed;
+  if (!dc || !dc->bitmap || !dc->bitmap->pixels || !snapshot)
+    return TRUE;
+  bitmap = dc->bitmap;
+  if (bitmap->pitch <= 0 || bitmap->height <= 0)
+    return TRUE;
+  header[0] = bitmap->width;
+  header[1] = bitmap->height;
+  header[2] = bitmap->pitch;
+  header[3] = bitmap->bits_per_pixel;
+  header[4] = bitmap->top_down;
+  /* The colors only matter for 8-bit bitmaps. A palette change alone (for
+   * example a fade) changes the picture without touching the pixels. */
+  if (!is_true_color_bitmap(bitmap))
+    entries = effective_bitmap_colors(dc);
+  palette_bytes = entries ? 256 * sizeof(PALETTEENTRY) : 0;
+  pixel_bytes = (size_t)bitmap->pitch * (size_t)bitmap->height;
+  size = sizeof(header) + palette_bytes + pixel_bytes;
+  if (snapshot->size != size) {
+    data = (unsigned char *)SDL_realloc(snapshot->data, size);
+    if (!data)
+      return TRUE;
+    snapshot->data = data;
+    snapshot->size = size;
+    changed = TRUE;
+  } else {
+    data = snapshot->data;
+    changed = memcmp(data, header, sizeof(header)) != 0 ||
+              (palette_bytes &&
+               memcmp(data + sizeof(header), entries, palette_bytes) != 0) ||
+              memcmp(data + sizeof(header) + palette_bytes, bitmap->pixels,
+                     pixel_bytes) != 0;
+  }
+  if (changed) {
+    memcpy(data, header, sizeof(header));
+    if (palette_bytes)
+      memcpy(data + sizeof(header), entries, palette_bytes);
+    memcpy(data + sizeof(header) + palette_bytes, bitmap->pixels, pixel_bytes);
+  }
+  return changed;
+}
+
+void shandalar_dc_snapshot_free(ShandalarDcSnapshot *snapshot)
+{
+  if (!snapshot)
+    return;
+  SDL_free(snapshot->data);
+  snapshot->data = NULL;
+  snapshot->size = 0;
 }
 
 COLORREF shandalar_dc_resolve_color(HDC dc, COLORREF color)
