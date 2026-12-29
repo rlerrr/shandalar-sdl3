@@ -368,6 +368,9 @@ void RebuildDeckEntriesByCardGroup(void);
 void RefreshAdventureInterfaceLayout(void);
 int ConsumeUiTickCount(void);
 void RenderAdventureWorldScene(int world_x, int world_y, int world_state);
+void SetWorldInterpolationCamera(int screen_dx, int screen_dy);
+void SetWorldInterpolationMonster(int slot_index, int screen_dx, int screen_dy);
+extern int g_world_player_move_period;
 int RunRightClickMenuAndQueueInput(void);
 void RunDebugRightClickMenu(void);
 int QueuePendingMenuActionInput(void);
@@ -507,6 +510,7 @@ void PumpOpeningMenuWait(void);
 #ifdef MODERN_FIXES
 void shandalar_host_pump(void);
 #endif
+void shandalar_host_present(void);
 unsigned int InitializeSoundPresenceState(void);
 int TextMenuOptionAtPoint(char *menu_text, int x, int y);
 void ShutdownUiTimer(void);

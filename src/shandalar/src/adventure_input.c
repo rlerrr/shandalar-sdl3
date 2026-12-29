@@ -280,6 +280,11 @@ int MapWorldClickToMovementKey(int x, int y)
   return keycode_map[direction];
 }
 
+/* How many ticks apart the player's steps are on the current terrain (the
+   movement code's deck_index). The adventure loop uses it to spread each step
+   over that many ticks when drawing. */
+int g_world_player_move_period = 1;
+
 // FUNCTION: SHANDALAR 0x0055e808
 void UpdateAdventureWorldInputAndMovement(void)
 {
@@ -561,6 +566,7 @@ void UpdateAdventureWorldInputAndMovement(void)
     deck_index = ClampIntToRange(deck_index + 2, 0, 4);
   }
 
+  g_world_player_move_period = deck_index;
   random_value = g_world_player_x / 32;
   random_world_x = g_world_player_y / 32;
   previous_world_x = g_world_player_x;

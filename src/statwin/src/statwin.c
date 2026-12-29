@@ -299,10 +299,13 @@ static void render_scene(const Scene *scene)
   SDL_RenderPresent(g_renderer);
 }
 
-static int poll_dismiss_event(void)
+/* Sets *redraw when a window event means the scene must be drawn again. */
+static int poll_dismiss_event(int *redraw)
 {
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
+    if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
+      *redraw = 1;
     if (event.type == SDL_EVENT_QUIT) {
       SDL_PushEvent(&event);
       return 1;
@@ -367,6 +370,7 @@ static int run_animation(const char *name, Scene *scene)
   Uint64 deadline = 0;
   int dismissed = 0;
   int finished = 0;
+  int redraw = 1;
   int audio_playing;
 
   if (!g_renderer)
@@ -398,10 +402,15 @@ static int run_animation(const char *name, Scene *scene)
         SDL_SetTextureBlendMode(frame_texture, SDL_BLENDMODE_BLEND);
         scene->animation = frame_texture;
         deadline = now + (duration ? duration : 67);
+        redraw = 1;
       }
     }
-    render_scene(scene);
-    dismissed = poll_dismiss_event();
+    /* Draw only when a new animation frame arrived or the window changed. */
+    if (redraw) {
+      render_scene(scene);
+      redraw = 0;
+    }
+    dismissed = poll_dismiss_event(&redraw);
     SDL_Delay(1);
   }
   scene->animation = NULL;
@@ -414,10 +423,15 @@ static int run_animation(const char *name, Scene *scene)
 
 static void wait_on_scene(Scene *scene)
 {
-  while (!poll_dismiss_event()) {
-    render_scene(scene);
+  /* The scene is static, so draw it once and again only after window events. */
+  int redraw = 1;
+  do {
+    if (redraw) {
+      render_scene(scene);
+      redraw = 0;
+    }
     SDL_Delay(1);
-  }
+  } while (!poll_dismiss_event(&redraw));
 }
 
 void statwin_set_renderer(SDL_Renderer *renderer)

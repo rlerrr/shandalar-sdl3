@@ -445,6 +445,185 @@ int g_debug_lair_event_type = -1;
 int RunWorldLairMonsterEncounter(int slot_index, int monster_color);
 
 
+/* The map advances once per 60 ms tick, and each tick moves the player and
+   monsters in whole steps: on plains the player steps every tick, but on rough
+   terrain it moves 2 units once every 3 ticks and then stands still, which looks
+   choppy. To smooth this, the loop draws two frames per tick (right after the
+   tick and 30 ms later) and shows each thing gliding from where it was last
+   shown to its new position, spread over the ticks until its next step. What is
+   shown trails the real position by at most one step; the game itself runs at
+   the same speed. These are file-level rather than locals because the loop is
+   re-entered through longjmp. */
+typedef struct
+{
+  float from_x; /* where it was shown when its last step happened */
+  float from_y;
+  int to_x;     /* its real position */
+  int to_y;
+  int period;   /* ticks to spread the last step over */
+  int ticks;    /* ticks since the last step */
+  ShandalarEntryType type;
+} WorldMotion;
+
+#define WORLD_MOTION_PLAYER 8
+static WorldMotion s_world_motion[9]; /* 0-7: monster slots, 8: player */
+
+static void SnapWorldMotion(WorldMotion *motion, int x, int y)
+{
+  motion->from_x = (float)x;
+  motion->from_y = (float)y;
+  motion->to_x = x;
+  motion->to_y = y;
+  motion->period = 1;
+  motion->ticks = 0;
+}
+
+/* How far along its last step to show it: frame 0 is drawn right after the
+   tick, frame 1 halfway to the next tick. */
+static float WorldMotionFraction(const WorldMotion *motion, int frame)
+{
+  float fraction = (motion->ticks + (frame ? 1.0f : 0.5f)) / motion->period;
+  return fraction < 1.0f ? fraction : 1.0f;
+}
+
+/* Called once per tick with the real position. period is how many ticks to
+   spread a new step over, or 0 to use the gap since the previous step. */
+static void TrackWorldMotion(WorldMotion *motion, int x, int y, int max_step, int period)
+{
+  int dx = x - motion->to_x;
+  int dy = y - motion->to_y;
+  float fraction;
+
+  if (dx == 0 && dy == 0)
+  {
+    if (motion->ticks < 1000)
+    {
+      motion->ticks++;
+    }
+    return;
+  }
+  if (abs(dx) > max_step || abs(dy) > max_step)
+  {
+    /* Too far for a step (a teleport or a new game), so don't glide. */
+    SnapWorldMotion(motion, x, y);
+    return;
+  }
+
+  /* Start the new step from where the last frame showed it. */
+  fraction = WorldMotionFraction(motion, 1);
+  motion->from_x += (motion->to_x - motion->from_x) * fraction;
+  motion->from_y += (motion->to_y - motion->from_y) * fraction;
+  if (period <= 0)
+  {
+    period = (motion->ticks + 1 <= 4) ? motion->ticks + 1 : 1;
+  }
+  motion->period = period < 1 ? 1 : (period > 4 ? 4 : period);
+  motion->to_x = x;
+  motion->to_y = y;
+  motion->ticks = 0;
+}
+
+static void ResetWorldMotion(void)
+{
+  int i;
+
+  for (i = 0; i < 8; i++)
+  {
+    SnapWorldMotion(&s_world_motion[i], g_lair_or_monster_slots[i].world_x, g_lair_or_monster_slots[i].world_y);
+    s_world_motion[i].type = g_lair_or_monster_slots[i].entry_type;
+  }
+  SnapWorldMotion(&s_world_motion[WORLD_MOTION_PLAYER], g_world_player_x, g_world_player_y);
+}
+
+static void UpdateWorldMotion(void)
+{
+  int i;
+
+  for (i = 0; i < 8; i++)
+  {
+    ShandalarMonsterSlot *slot = &g_lair_or_monster_slots[i];
+
+    if (slot->entry_type != s_world_motion[i].type)
+    {
+      SnapWorldMotion(&s_world_motion[i], slot->world_x, slot->world_y);
+      s_world_motion[i].type = slot->entry_type;
+    }
+    else
+    {
+      TrackWorldMotion(&s_world_motion[i], slot->world_x, slot->world_y, 16, 0);
+    }
+  }
+  TrackWorldMotion(&s_world_motion[WORLD_MOTION_PLAYER], g_world_player_x, g_world_player_y, 4,
+                   g_world_player_move_period);
+}
+
+/* Screen offset from the real position to where it is shown, using the same
+   isometric projection as WorldPointToScreen. */
+static void WorldMotionScreenOffset(const WorldMotion *motion, int frame, int *out_x, int *out_y)
+{
+  float remaining = 1.0f - WorldMotionFraction(motion, frame);
+  float dx = (motion->from_x - motion->to_x) * remaining;
+  float dy = (motion->from_y - motion->to_y) * remaining;
+
+  float screen_x = (dy + dx) * global_screen_width * 2 / 0x280;
+  float screen_y = (dy - dx) * global_screen_height / 0x1e0;
+
+  *out_x = screen_x >= 0 ? (int)(screen_x + 0.5f) : -(int)(0.5f - screen_x);
+  *out_y = screen_y >= 0 ? (int)(screen_y + 0.5f) : -(int)(0.5f - screen_y);
+}
+
+/* Draws and shows one frame with everything at its smoothed position. Frame 0
+   is only drawn if something is shown away from its real position; returns
+   whether it drew. */
+static int DrawWorldSmoothedFrame(int frame, int force_redraw)
+{
+  int offset_x;
+  int offset_y;
+  int any_offset = 0;
+  int i;
+
+  if (g_world_scene_reveal_effect_pending != 0)
+  {
+    ResetWorldMotion();
+  }
+
+  for (i = 0; i < 8; i++)
+  {
+    WorldMotionScreenOffset(&s_world_motion[i], frame, &offset_x, &offset_y);
+    SetWorldInterpolationMonster(i, offset_x, offset_y);
+    any_offset |= (offset_x != 0 || offset_y != 0);
+  }
+  /* The camera follows the player, so the terrain shifts the opposite way. */
+  WorldMotionScreenOffset(&s_world_motion[WORLD_MOTION_PLAYER], frame, &offset_x, &offset_y);
+  SetWorldInterpolationCamera(offset_x, offset_y);
+  any_offset |= (offset_x != 0 || offset_y != 0);
+
+  if (frame == 1 || any_offset)
+  {
+    RenderAdventureWorldScene(g_world_player_x, g_world_player_y, force_redraw);
+    shandalar_host_present();
+  }
+
+  SetWorldInterpolationCamera(0, 0);
+  for (i = 0; i < 8; i++)
+  {
+    SetWorldInterpolationMonster(i, 0, 0);
+  }
+  return frame == 1 || any_offset;
+}
+
+static void WaitUntilTicksSince(Uint32 start_tick, int milliseconds)
+{
+  while ((int)(SDL_GetTicks() - start_tick) < milliseconds)
+  {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep(0);
+#else
+    SDL_Delay(1);
+#endif
+  }
+}
+
 // FUNCTION: SHANDALAR 0x0055db50
 int RunAdventureSession(void)
 {
@@ -615,20 +794,20 @@ opening_menu:
   else
   {
     last_tick = 0;
+    ResetWorldMotion();
     do
     {
       ConsumeUiTickCount();
-      RenderAdventureWorldScene(g_world_player_x, g_world_player_y, g_world_scene_force_redraw);
+      UpdateWorldMotion();
+      if (DrawWorldSmoothedFrame(0, g_world_scene_force_redraw))
+      {
+        g_world_scene_force_redraw = 0;
+        WaitUntilTicksSince(last_tick, 0x1e);
+      }
+      DrawWorldSmoothedFrame(1, g_world_scene_force_redraw);
       g_world_scene_force_redraw = 0;
 
-      while ((int)(SDL_GetTicks() - last_tick) < 0x3c)
-      {
-#ifdef __EMSCRIPTEN__
-        emscripten_sleep(0);
-#else
-        SDL_Delay(1);
-#endif
-      }
+      WaitUntilTicksSince(last_tick, 0x3c);
       last_tick = SDL_GetTicks();
 
       if ((g_mouse_button_down_mask & 2U) != 0)
