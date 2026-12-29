@@ -934,11 +934,21 @@ void UpdateWorldLairAndMonsterSlots(void)
       g_lair_or_monster_slots[slot_index].world_x = g_neighbor_dx[can_run_movement] * movement_step + prev_x;
       g_lair_or_monster_slots[slot_index].world_y = g_neighbor_dy[can_run_movement] * movement_step + prev_y;
       g_lair_or_monster_slots[slot_index].movement_heading = (signed char)can_run_movement;
+#ifdef MODERN_FIXES
+      {
+        /* One walk frame per 2 units moved, like the player (adventure_input.c). */
+        static int walked[8];
+        int frame = g_lair_or_monster_slots[slot_index].movement_anim_frame;
+        AdvanceWalkAnimation(&frame, &walked[slot_index], movement_step);
+        g_lair_or_monster_slots[slot_index].movement_anim_frame = frame;
+      }
+#else
       g_lair_or_monster_slots[slot_index].movement_anim_frame++;
       if (g_lair_or_monster_slots[slot_index].movement_anim_frame > 4)
       {
         g_lair_or_monster_slots[slot_index].movement_anim_frame = 1;
       }
+#endif
     }
 
     if (ApproximateDistance(g_world_player_x - g_lair_or_monster_slots[slot_index].world_x,

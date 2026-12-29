@@ -368,6 +368,7 @@ void RebuildDeckEntriesByCardGroup(void);
 void RefreshAdventureInterfaceLayout(void);
 int ConsumeUiTickCount(void);
 void RenderAdventureWorldScene(int world_x, int world_y, int world_state);
+void AdvanceWalkAnimation(int *frame, int *walked, int distance);
 int RunRightClickMenuAndQueueInput(void);
 void RunDebugRightClickMenu(void);
 int QueuePendingMenuActionInput(void);

@@ -280,6 +280,36 @@ int MapWorldClickToMovementKey(int x, int y)
   return keycode_map[direction];
 }
 
+#ifdef MODERN_FIXES
+/* The original advanced the walk animation once per step, so on plains (one
+   unit every tick) the legs cycled about twice as fast for the distance
+   covered as on rough terrain (two units every third tick). Advance it by
+   distance instead: one frame per WALK_ANIMATION_DISTANCE units, starting the
+   walk cycle at once when something sets off from standing (frame 0). */
+#define WALK_ANIMATION_DISTANCE 2
+static int g_world_player_walk_distance;
+
+void AdvanceWalkAnimation(int *frame, int *walked, int distance)
+{
+  if (distance <= 0)
+  {
+    return;
+  }
+  if (*frame == 0)
+  {
+    *frame = 1;
+    *walked = 0;
+    return;
+  }
+  *walked += distance;
+  while (*walked >= WALK_ANIMATION_DISTANCE)
+  {
+    *walked -= WALK_ANIMATION_DISTANCE;
+    *frame = *frame >= 4 ? 1 : *frame + 1;
+  }
+}
+#endif
+
 // FUNCTION: SHANDALAR 0x0055e808
 void UpdateAdventureWorldInputAndMovement(void)
 {
@@ -585,11 +615,13 @@ void UpdateAdventureWorldInputAndMovement(void)
       g_world_player_y += g_neighbor_dy[g_world_move_dir_index];
     }
 
+#ifndef MODERN_FIXES
     g_world_player_animation_frame = g_world_player_animation_frame + 1;
     if (4 < g_world_player_animation_frame)
     {
       g_world_player_animation_frame = 1;
     }
+#endif
 
     if (g_world_move_dir_index != 0)
     {
@@ -621,6 +653,13 @@ void UpdateAdventureWorldInputAndMovement(void)
       g_world_player_x = previous_world_x;
       g_world_player_y = previous_world_y;
     }
+
+#ifdef MODERN_FIXES
+    AdvanceWalkAnimation(&g_world_player_animation_frame, &g_world_player_walk_distance,
+                         abs(g_world_player_x - previous_world_x) > abs(g_world_player_y - previous_world_y)
+                             ? abs(g_world_player_x - previous_world_x)
+                             : abs(g_world_player_y - previous_world_y));
+#endif
 
     if ((internal_rand(0x28) == 0) && (g_skip_world_sfx_preload == 0))
     {
