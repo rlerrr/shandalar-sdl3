@@ -563,6 +563,44 @@ char *BuildQuestLocationName(int town_index, int quest_destination, int mana_cas
   return g_world_ui_text_scratch_buffer;
 }
 
+/* Offsets for the smoothed frames the adventure loop draws between map ticks
+   (see shandalar.c), in screen pixels. The camera offset shifts the terrain and
+   monsters, but not the player, toward where the player is shown rather than
+   where it logically is. Each monster also gets its own offset. All are zero
+   for normal frames. */
+static int g_world_interp_scroll_x;
+static int g_world_interp_scroll_y;
+static int g_world_interp_monster_x[8];
+static int g_world_interp_monster_y[8];
+
+void SetWorldInterpolationCamera(int screen_dx, int screen_dy)
+{
+  g_world_interp_scroll_x = screen_dx;
+  g_world_interp_scroll_y = screen_dy;
+}
+
+void SetWorldInterpolationMonster(int slot_index, int screen_dx, int screen_dy)
+{
+  g_world_interp_monster_x[slot_index] = screen_dx;
+  g_world_interp_monster_y[slot_index] = screen_dy;
+}
+
+/* Adds the in-between scroll unless that would leave the area the terrain
+   cache has drawn (the same test that makes the cache redraw its edges). */
+static void ApplyWorldInterpolationScroll(int *scroll_x, int *scroll_y)
+{
+  int x = *scroll_x + g_world_interp_scroll_x;
+  int y = *scroll_y + g_world_interp_scroll_y;
+
+  if ((x < 0 && g_world_camera_scroll_limit_left >= x) || (x > 0 && g_world_camera_scroll_limit_right <= x) ||
+      (y > 0 && g_world_camera_scroll_limit_bottom <= y) || (y < 0 && y <= g_world_camera_scroll_limit_top))
+  {
+    return;
+  }
+  *scroll_x = x;
+  *scroll_y = y;
+}
+
 // FUNCTION: SHANDALAR 0x0054cee2
 void UpdateWorldViewportBuffer(int world_x, int world_y)
 {
@@ -646,6 +684,9 @@ void UpdateWorldViewportBuffer(int world_x, int world_y)
     any_edge_needed = need_bottom_edge | need_top_edge | need_right_edge | need_left_edge;
     if (any_edge_needed == 0)
     {
+      ApplyWorldInterpolationScroll(&scroll_delta_x, &scroll_delta_y);
+      g_world_scroll_x = scroll_delta_x;
+      g_world_scroll_y = scroll_delta_y;
       BlitGraphicsRect(g_page0_window_bounds, g_world_camera_viewport_left + scroll_delta_x, g_world_camera_viewport_top + scroll_delta_y,
                        g_world_camera_viewport_width_scaled, g_world_camera_viewport_height_scaled,
                        g_page1_window_bounds, 0x40, g_world_camera_minimap_panel_y * 2 + g_world_ui_top_offset + 0x10);
@@ -789,7 +830,14 @@ void UpdateWorldViewportBuffer(int world_x, int world_y)
 
   g_world_player_world_x_cached = world_x;
   g_world_player_world_y_cached = world_y;
-  BlitGraphicsRect(g_page0_window_bounds, g_world_camera_viewport_left, g_world_camera_viewport_top,
+  /* The cache was just redrawn around the player, so the scroll is 0 apart
+     from an in-between frame's offset. */
+  scroll_delta_x = 0;
+  scroll_delta_y = 0;
+  ApplyWorldInterpolationScroll(&scroll_delta_x, &scroll_delta_y);
+  g_world_scroll_x = scroll_delta_x;
+  g_world_scroll_y = scroll_delta_y;
+  BlitGraphicsRect(g_page0_window_bounds, g_world_camera_viewport_left + scroll_delta_x, g_world_camera_viewport_top + scroll_delta_y,
                    g_world_camera_viewport_width_scaled, g_world_camera_viewport_height_scaled,
                    g_page1_window_bounds, 0x40, g_world_camera_minimap_panel_y * 2 + g_world_ui_top_offset + 0x10);
   g_page0_window_bounds->page_number = saved_page_number;
@@ -2262,6 +2310,8 @@ void RenderAdventureWorldScene(int world_x, int world_y, int world_state)
                                &monster_subcell_screen_x, &monster_subcell_screen_y);
     player_screen_x = monster_subcell_screen_x + monster_tile_screen_x;
     player_screen_y = monster_tile_screen_y + monster_subcell_screen_y;
+    player_screen_x += g_world_interp_monster_x[slot_index];
+    player_screen_y += g_world_interp_monster_y[slot_index];
     monster_tile_screen_x = g_lair_or_monster_slots[slot_index].world_x / 32;
     monster_tile_screen_y = g_lair_or_monster_slots[slot_index].world_y / 32;
     if ((g_lair_or_monster_slots[slot_index].entry_type != SHANDALAR_ENTRY_NONE))

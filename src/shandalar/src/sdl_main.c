@@ -436,13 +436,14 @@ static ShandalarDcSnapshot g_frame_snapshot;
 static Uint64 g_last_frame_check_ns;
 static int g_frame_redraw_needed = 1;
 
-static void present_frame(void)
+/* skip_interval: check for changes even if the last check was very recent. */
+static void present_frame_now(int skip_interval)
 {
   Uint64 now = SDL_GetTicksNS();
   Uint64 since_check = now - g_last_frame_check_ns;
   int changed;
 
-  if (!g_frame_redraw_needed && since_check < FRAME_CHECK_INTERVAL_NS)
+  if (!skip_interval && !g_frame_redraw_needed && since_check < FRAME_CHECK_INTERVAL_NS)
     return;
   g_last_frame_check_ns = now;
   changed = shandalar_dc_snapshot_changed(global_main_hdc, &g_frame_snapshot);
@@ -478,6 +479,18 @@ static void present_frame(void)
     }
   }
   SDL_RenderPresent(g_renderer);
+}
+
+static void present_frame(void)
+{
+  present_frame_now(0);
+}
+
+/* Shows what has been drawn so far without handling input, for loops that
+ * draw more than one frame between pumps (the adventure map). */
+void shandalar_host_present(void)
+{
+  present_frame_now(1);
 }
 
 int shandalar_host_run_facemaker(const char *asset_root, const char *writable_root)
